@@ -47,6 +47,13 @@ Das Video beginnt 0,2 s bevor im Export die Musik einsetzt und endet 0,5 s nachd
 „Ausgeklungen“ heißt: 45 dB leiser als die lauteste Stelle. Die drei Werte stehen oben in `reelsync.py`
 (`PRE`, `POST`, `QUIET_DB`). Liegt das Grundrauschen des Exports über der Schwelle, wird nichts abgeschnitten.
 
+## Pegel
+
+Ein sehr laut gemasterter Export bekommt beim Umrechnen in AAC Spitzen über der Vollaussteuerung. Die werden
+hart abgeschnitten, wenn eine Plattform die Datei erneut umrechnet, und das kann knistern. Deshalb misst
+reelsync die fertige Tonspur und dreht sie nur dann leiser, wenn ihre Spitze über −1 dBFS liegt (`PEAK_DB`
+in `reelsync.py`); am Klang ändert sich sonst nichts. Im Terminal stehen die gemessene Spitze und die Absenkung.
+
 ## Ton mit Mastering-Chain aus Ableton
 
 Zwei Wege, beide liefern eine Datei in einem Ordner, den `serve` beobachten kann:

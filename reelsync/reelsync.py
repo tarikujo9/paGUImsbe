@@ -8,6 +8,7 @@ und schneidet das Video auf den Teil, in dem Musik läuft.
 """
 import html
 import json
+import re
 import shutil
 import socket
 import subprocess
@@ -23,6 +24,7 @@ SR = 8000  # alignment resolution 1/8000 s, far below one video frame
 MIN_SCORE = 8  # shortcut: threshold comes from synthetic tests only, tune it once real takes exist
 QUIET_DB = -45  # "silence" = this far below the loudest moment of the master; shortcut: untuned, as MIN_SCORE
 PRE, POST = 0.2, 0.5  # seconds kept before the music starts and after it has died away
+PEAK_DB = -1  # highest true peak the finished file may have, so that a platform's re-encode does not clip
 PORT = 8765
 AUDIO_EXT = {".wav", ".aif", ".aiff", ".flac", ".mp3", ".m4a"}
 
@@ -63,8 +65,18 @@ def music_span(master):
     return loud[0] * win / SR, (loud[-1] + 1) * win / SR
 
 
+def true_peak(path):
+    """True peak in dBFS of a file's audio as a decoder puts it out; lossy audio can exceed 0."""
+    p = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-vn",
+                        "-af", "ebur128=peak=true", "-f", "null", "-"], capture_output=True)
+    found = re.findall(r"Peak:\s+(\S+) dBFS", p.stderr.decode(errors="replace"))
+    if not found:
+        raise RuntimeError(f"Pegel von {Path(path).name} nicht messbar")
+    return float(found[-1])
+
+
 def sync(video, master, out):
-    """Writes out; returns (offset, score, start and end of the kept part in video time)."""
+    """Writes out; returns offset, score, cut and end (kept part in video time), peak and gain."""
     cam, mas = load(video), load(master)
     if min(len(cam), len(mas)) < SR:
         raise RuntimeError("Video oder Audiodatei hat keinen (ausreichend langen) Ton")
@@ -86,10 +98,27 @@ def sync(video, master, out):
     # video is copied untouched, so quality and portrait rotation stay as recorded
     # shortcut: the cut is frame-exact only in players that honour mp4 edit lists (Apple's do);
     # if one shows extra frames and drifts at the start, snap cut to the previous keyframe instead
-    run("ffmpeg", "-v", "error", "-y", "-ss", f"{cut:.4f}", "-i", str(video), *audio_in,
-        "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", *tag, "-c:a", "aac", "-b:a", "320k", "-af", af,
-        "-t", f"{end - cut:.4f}", "-movflags", "+faststart", str(out))
-    return offset, score, cut, end
+    def mux(gain):
+        run("ffmpeg", "-v", "error", "-y", "-ss", f"{cut:.4f}", "-i", str(video), *audio_in,
+            "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", *tag,
+            "-c:a", "aac", "-b:a", "320k", "-af", f"volume={gain:.2f}dB,{af}",
+            "-t", f"{end - cut:.4f}", "-movflags", "+faststart", str(out))
+
+    # A loud master comes out of the AAC encoder with peaks above full scale. They play fine here
+    # but get cut off, audibly, when a platform decodes and re-encodes the file. So measure the
+    # result and, if it is too hot, write it again 1 dB below the limit. Pure gain, no limiting.
+    mux(0)
+    peak = true_peak(out)
+    gain = PEAK_DB - 1 - peak if peak > PEAK_DB else 0.0
+    if gain:
+        mux(gain)
+    return {"offset": offset, "score": score, "cut": cut, "end": end, "peak": peak, "gain": gain}
+
+
+def report(name, r):
+    return (f"{name}: Versatz {r['offset']:.3f} s, Score {r['score']:.0f}, "
+            f"Video {r['cut']:.1f}–{r['end']:.1f} s behalten, "
+            f"Tonspitze {r['peak']:+.1f} dBFS, Pegel {r['gain']:+.1f} dB")
 
 
 def audio_files(folder):
@@ -157,11 +186,11 @@ class Handler(BaseHTTPRequestHandler):
                 if wanted not in names:  # only names from our own list, so no path outside the folder
                     raise RuntimeError(f"Audiodatei nicht gefunden: {wanted or self.server.audio_dir}")
                 master = names[wanted]
-                offset, score, cut, end = sync(video, master, out)
+                result = sync(video, master, out)
             except Exception as e:
                 print("Fehler:", e)
                 return self.reply(422, "text/plain; charset=utf-8", str(e).encode())
-            print(f"{master.name}: Versatz {offset:.3f} s, Score {score:.0f}, Video {cut:.1f}–{end:.1f} s behalten")
+            print(report(master.name, result))
             self.send_response(200)
             self.send_header("Content-Type", "video/mp4")
             self.send_header("Content-Length", str(out.stat().st_size))
@@ -180,8 +209,7 @@ def main(argv):
     elif len(argv) in (2, 3):
         video, master = argv[:2]
         out = argv[2] if len(argv) == 3 else str(Path(video).with_name(Path(video).stem + "_reel.mp4"))
-        offset, score, cut, end = sync(video, master, out)
-        print(f"{out}: Versatz {offset:.3f} s, Score {score:.0f}, Video {cut:.1f}–{end:.1f} s behalten")
+        print(report(out, sync(video, master, out)))
     else:
         sys.exit(__doc__)
 

@@ -62,6 +62,12 @@ def frames(path, *limit):
     return [line.split(",")[-1] for line in out.decode().splitlines() if not line.startswith("#")]
 
 
+def sync(*args):
+    r = reelsync.sync(*args)
+    print(reelsync.report(args[1].name, r))
+    return r["offset"], r["cut"], r["end"], r["gain"]
+
+
 take = music(20)
 master = wav("master.wav", take)
 video = phone_video("cam.mov", room(take[int(3.21 * SR):int(11.21 * SR)]))
@@ -69,8 +75,7 @@ assert rotation(video) == [90] or rotation(video) == [-90], rotation(video)
 
 # master starts before the video and plays past its end: nothing to trim
 out = tmp / "out.mp4"
-offset, score, cut, end = reelsync.sync(video, master, out)
-print(f"offset {offset:.4f} score {score:.0f} keep {cut:.2f}-{end:.2f}")
+offset, cut, end, gain = sync(video, master, out)
 assert abs(offset - 3.21) < 0.005, offset
 assert (cut, end) == (0, 8)
 assert rotation(out) == rotation(video), "portrait rotation lost"
@@ -80,8 +85,7 @@ assert abs(again - 3.21) < 0.005, f"muxed audio is off: {again}"
 
 # master starts after the video (camera was rolling first): video starts PRE before the master does
 late = wav("late.wav", take[int(4.71 * SR):])
-offset, score, cut, end = reelsync.sync(video, late, out)
-print(f"offset {offset:.4f} score {score:.0f} keep {cut:.2f}-{end:.2f}")
+offset, cut, end, gain = sync(video, late, out)
 assert abs(offset + 1.5) < 0.005, offset
 assert abs(cut - 1.3) < 0.005 and end == 8
 again, _ = reelsync.find_offset(reelsync.load(out), reelsync.load(late))
@@ -93,8 +97,7 @@ hiss = 1e-4 * rng.standard_normal(20 * SR)  # hardware noise floor, about -65 dB
 session = hiss.copy()
 session[4 * SR:14 * SR] += music(10)
 long_video = phone_video("long.mov", room(session[1 * SR:19 * SR]))  # video time = master time - 1 s
-offset, score, cut, end = reelsync.sync(long_video, wav("session.wav", session), out)
-print(f"offset {offset:.4f} score {score:.0f} keep {cut:.2f}-{end:.2f}")
+offset, cut, end, gain = sync(long_video, wav("session.wav", session), out)
 assert abs(cut - (4 - reelsync.PRE - 1)) < 0.06 and abs(end - (14 + reelsync.POST - 1)) < 0.06, (cut, end)
 # stream copy ends on a packet boundary, so the picture may run a few frames past the audio
 assert -0.05 < float(probe(out)["format"]["duration"]) - (end - cut) < 0.25
@@ -102,6 +105,12 @@ first = frames(long_video).index(frames(out, "-frames:v", "1")[0])
 assert abs(first / 30 - cut) < 1 / 30, f"video starts at source frame {first}, wanted {cut * 30:.1f}"
 again, _ = reelsync.find_offset(reelsync.load(out), reelsync.load(tmp / "session.wav"))
 assert abs(again - (offset + cut)) < 0.005, f"muxed audio is off: {again}"
+
+# this master is clipped at full scale, so it must come out turned down, with headroom to spare
+assert gain < 0 and reelsync.true_peak(out) <= reelsync.PEAK_DB, (gain, reelsync.true_peak(out))
+# a master that already has headroom is left alone
+offset, cut, end, gain = sync(video, wav("quiet.wav", 0.02 * take), out)
+assert gain == 0 and reelsync.true_peak(out) < -15
 
 # a different take must be refused, not silently mis-synced
 other = wav("other.wav", music(20))
