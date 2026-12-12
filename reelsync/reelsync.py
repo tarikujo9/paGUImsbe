@@ -3,7 +3,9 @@
 
   python3 reelsync.py VIDEO AUDIO [OUT.mp4]   einmalig am Rechner
   python3 reelsync.py serve AUDIO_ORDNER      Handy-Modus: Video hochladen, fertiges Video kommt zurück
+                                              (neueste Audiodatei im Ordner oder eine auf der Seite gewählte)
 """
+import html
 import json
 import shutil
 import socket
@@ -12,6 +14,7 @@ import sys
 import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 
@@ -71,26 +74,29 @@ def sync(video, master, out):
     return offset, score
 
 
-def newest_audio(folder):
+def audio_files(folder):
+    """Audio files below folder, newest first."""
     files = [p for p in Path(folder).rglob("*") if p.suffix.lower() in AUDIO_EXT]
-    if not files:
-        raise RuntimeError(f"Keine Audiodatei in {folder}")
-    return max(files, key=lambda p: p.stat().st_mtime)
+    return sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)
 
 
 PAGE = """<!doctype html><html lang=de><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1"><title>reelsync</title>
 <body style="font:1.2rem system-ui;margin:2rem">
 <h1>reelsync</h1>
-<p><label for=f>Video auswählen:</label></p>
-<input type=file accept="video/*" id=f>
+<p><label for=m>Ton aus Ableton:</label><br>
+<select id=m style="font:inherit;max-width:100%"><option value="">Neueste Datei</option>OPTIONS</select></p>
+<p><label for=f>Video:</label><br>
+<input type=file accept="video/*" id=f style="font:inherit"></p>
+<button id=b style="font:inherit;padding:.5rem 1rem">Synchronisieren</button>
 <p id=s role=status></p>
 <a id=a hidden download="reel.mp4">Fertiges Video speichern</a>
 <script>
-f.onchange = async () => {
+b.onclick = async () => {
+  if (!f.files[0]) { s.textContent = "Bitte erst ein Video auswählen."; return; }
   a.hidden = true; s.textContent = "Lade hoch und synchronisiere …";
   try {
-    const r = await fetch("/", {method: "POST", body: f.files[0]});
+    const r = await fetch("/?audio=" + encodeURIComponent(m.value), {method: "POST", body: f.files[0]});
     if (!r.ok) throw new Error(await r.text());
     a.href = URL.createObjectURL(await r.blob()); a.hidden = false; s.textContent = "Fertig.";
   } catch (e) { s.textContent = "Fehler: " + e.message; }
@@ -107,10 +113,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def do_GET(self):
-        self.reply(200, "text/html; charset=utf-8", PAGE.encode())
+    def names(self):
+        """Audio files by the name the page shows for them, newest first."""
+        folder = self.server.audio_dir
+        return {str(p.relative_to(folder)): p for p in audio_files(folder)}
 
-    def do_POST(self):  # body = the raw video file
+    def do_GET(self):
+        options = "".join(f'<option value="{n}">{n}</option>' for n in map(html.escape, self.names()))
+        self.reply(200, "text/html; charset=utf-8", PAGE.replace("OPTIONS", options).encode())
+
+    def do_POST(self):  # body = the raw video file, ?audio=NAME picks a file other than the newest
         with tempfile.TemporaryDirectory() as tmp:
             video, out = Path(tmp, "in"), Path(tmp, "out.mp4")
             try:
@@ -122,7 +134,11 @@ class Handler(BaseHTTPRequestHandler):
                             raise RuntimeError("Upload abgebrochen")
                         f.write(chunk)
                         left -= len(chunk)
-                master = newest_audio(self.server.audio_dir)
+                names = self.names()
+                wanted = parse_qs(urlsplit(self.path).query).get("audio", [""])[0] or next(iter(names), "")
+                if wanted not in names:  # only names from our own list, so no path outside the folder
+                    raise RuntimeError(f"Audiodatei nicht gefunden: {wanted or self.server.audio_dir}")
+                master = names[wanted]
                 offset, score = sync(video, master, out)
             except Exception as e:
                 print("Fehler:", e)

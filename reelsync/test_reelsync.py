@@ -88,22 +88,38 @@ try:
 except RuntimeError as e:
     print("refused:", e)
 
-# phone mode: upload the video, get the finished one back; newest file in the folder wins
+# phone mode: upload the video, get the finished one back
 folder = tmp / "audio"
-folder.mkdir()
-master.rename(folder / "master.wav")
+(folder / "old").mkdir(parents=True)
+master.rename(folder / "old" / "master & co.wav")
 server = ThreadingHTTPServer(("127.0.0.1", 0), reelsync.Handler)
 server.audio_dir = folder
 threading.Thread(target=server.serve_forever, daemon=True).start()
 url = f"http://127.0.0.1:{server.server_port}/"
-assert b"<input" in urllib.request.urlopen(url).read()
+
+
+def post(query="", data=video.read_bytes()):
+    return urllib.request.urlopen(urllib.request.Request(url + query, data=data)).read()
+
+
+def refused(*args):
+    try:
+        post(*args)
+    except urllib.error.HTTPError as e:
+        return e.code == 422
+
+
 got = tmp / "got.mp4"
-got.write_bytes(urllib.request.urlopen(urllib.request.Request(url, data=video.read_bytes())).read())
+got.write_bytes(post())  # newest file in the folder wins
 assert rotation(got) == rotation(video)
-try:
-    urllib.request.urlopen(urllib.request.Request(url, data=b"not a video"))
-    raise AssertionError("garbage upload was accepted")
-except urllib.error.HTTPError as e:
-    assert e.code == 422
+assert refused("", b"not a video")
+
+# an older export can be picked by the name the page lists; anything else is refused
+other.rename(folder / "other.wav")  # written later than the master, so now the newest
+assert 'value="old/master &amp; co.wav"' in urllib.request.urlopen(url).read().decode()
+assert refused(), "newest file is a different take and must not sync"
+got.write_bytes(post("?audio=old/master%20%26%20co.wav"))
+assert rotation(got) == rotation(video)
+assert refused("?audio=../cam.wav") and refused("?audio=nope.wav")
 
 print("ok")

@@ -5,9 +5,12 @@ tauscht die Tonspur aus und lässt das Bild unangetastet (Qualität und Hochform
 
 ## Einrichten (Mac, einmalig)
 
+Im Ordner `reelsync`:
+
 ```
 brew install ffmpeg
-pip3 install numpy
+python3 -m venv .venv
+.venv/bin/pip install numpy
 ```
 
 ## Benutzen
@@ -15,16 +18,19 @@ pip3 install numpy
 **Handy-Modus** – am Mac starten und laufen lassen:
 
 ```
-python3 reelsync.py serve ORDNER_MIT_ABLETON_AUDIO
+.venv/bin/python reelsync.py serve ORDNER_MIT_ABLETON_AUDIO
 ```
 
-Dann am Handy (gleiches WLAN) die angezeigte Adresse öffnen, Video auswählen, fertiges Video speichern.
-Verwendet wird immer die **neueste** Audiodatei im Ordner (Unterordner eingeschlossen).
+Dann am Handy (gleiches WLAN, beliebiger Browser) die angezeigte Adresse öffnen, Video auswählen,
+„Synchronisieren“ antippen, fertiges Video speichern.
+
+Unter „Ton aus Ableton“ steht standardmäßig **Neueste Datei** (Unterordner eingeschlossen). Für eine
+Aufnahme, die schon länger fertig ist, dort einfach den passenden Export aus der Liste wählen.
 
 **Einmalig am Rechner:**
 
 ```
-python3 reelsync.py video.mov master.wav
+.venv/bin/python reelsync.py video.mov master.wav
 ```
 
 ## Ton mit Mastering-Chain aus Ableton
@@ -52,5 +58,5 @@ Erspart die Webseite und schickt das Originalvideo statt einer von Safari umgere
 ## Test
 
 ```
-python3 test_reelsync.py
+.venv/bin/python test_reelsync.py
 ```
