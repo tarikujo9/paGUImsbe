@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""reelsync – ersetzt den Ton eines Handyvideos durch die passende Ableton-Aufnahme.
+"""reelsync – ersetzt den Ton eines Handyvideos durch die passende Ableton-Aufnahme
+und schneidet das Video auf den Teil, in dem Musik läuft.
 
   python3 reelsync.py VIDEO AUDIO [OUT.mp4]   einmalig am Rechner
   python3 reelsync.py serve AUDIO_ORDNER      Handy-Modus: Video hochladen, fertiges Video kommt zurück
@@ -20,6 +21,8 @@ import numpy as np
 
 SR = 8000  # alignment resolution 1/8000 s, far below one video frame
 MIN_SCORE = 8  # shortcut: threshold comes from synthetic tests only, tune it once real takes exist
+QUIET_DB = -45  # "silence" = this far below the loudest moment of the master; shortcut: untuned, as MIN_SCORE
+PRE, POST = 0.2, 0.5  # seconds kept before the music starts and after it has died away
 PORT = 8765
 AUDIO_EXT = {".wav", ".aif", ".aiff", ".flac", ".mp3", ".m4a"}
 
@@ -52,26 +55,41 @@ def find_offset(cam, master):
     return lag / SR, score
 
 
+def music_span(master):
+    """(start, end) in seconds of the part of master that is not silence."""
+    win = SR // 20
+    rms = np.sqrt((master[:len(master) // win * win].reshape(-1, win) ** 2).mean(axis=1))
+    loud = np.flatnonzero(rms > rms.max() * 10 ** (QUIET_DB / 20))
+    return loud[0] * win / SR, (loud[-1] + 1) * win / SR
+
+
 def sync(video, master, out):
+    """Writes out; returns (offset, score, start and end of the kept part in video time)."""
     cam, mas = load(video), load(master)
     if min(len(cam), len(mas)) < SR:
         raise RuntimeError("Video oder Audiodatei hat keinen (ausreichend langen) Ton")
     offset, score = find_offset(cam, mas)
-    if score < MIN_SCORE:
+    if not score >= MIN_SCORE:  # also catches nan from a silent file
         raise RuntimeError(f"{Path(master).name} passt nicht zum Video (Score {score:.1f}, nötig {MIN_SCORE})")
     info = json.loads(run("ffprobe", "-v", "error", "-select_streams", "v:0",
                           "-show_entries", "stream=codec_name:format=duration", "-of", "json", str(video)))
-    if offset >= 0:
-        audio_in, af = ["-ss", f"{offset:.4f}", "-i", str(master)], "apad"
+    start, end = music_span(mas)
+    cut = max(0.0, start - PRE - offset)
+    end = min(float(info["format"]["duration"]), end + POST - offset)
+    pos = offset + cut  # the moment in the master that belongs to the first kept frame
+    if pos >= 0:
+        audio_in, af = ["-ss", f"{pos:.4f}", "-i", str(master)], "apad"
     else:
-        audio_in, af = ["-i", str(master)], f"adelay={round(-offset * 1000)}:all=1,apad"
+        audio_in, af = ["-i", str(master)], f"adelay={round(-pos * 1000)}:all=1,apad"
     # iPhone/QuickTime only play HEVC in mp4 with the hvc1 tag
     tag = ["-tag:v", "hvc1"] if info["streams"][0]["codec_name"] == "hevc" else []
     # video is copied untouched, so quality and portrait rotation stay as recorded
-    run("ffmpeg", "-v", "error", "-y", "-i", str(video), *audio_in, "-map", "0:v:0", "-map", "1:a:0",
-        "-c:v", "copy", *tag, "-c:a", "aac", "-b:a", "320k", "-af", af,
-        "-t", info["format"]["duration"], "-movflags", "+faststart", str(out))
-    return offset, score
+    # shortcut: the cut is frame-exact only in players that honour mp4 edit lists (Apple's do);
+    # if one shows extra frames and drifts at the start, snap cut to the previous keyframe instead
+    run("ffmpeg", "-v", "error", "-y", "-ss", f"{cut:.4f}", "-i", str(video), *audio_in,
+        "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", *tag, "-c:a", "aac", "-b:a", "320k", "-af", af,
+        "-t", f"{end - cut:.4f}", "-movflags", "+faststart", str(out))
+    return offset, score, cut, end
 
 
 def audio_files(folder):
@@ -139,11 +157,11 @@ class Handler(BaseHTTPRequestHandler):
                 if wanted not in names:  # only names from our own list, so no path outside the folder
                     raise RuntimeError(f"Audiodatei nicht gefunden: {wanted or self.server.audio_dir}")
                 master = names[wanted]
-                offset, score = sync(video, master, out)
+                offset, score, cut, end = sync(video, master, out)
             except Exception as e:
                 print("Fehler:", e)
                 return self.reply(422, "text/plain; charset=utf-8", str(e).encode())
-            print(f"{master.name}: Versatz {offset:.3f} s, Score {score:.0f}")
+            print(f"{master.name}: Versatz {offset:.3f} s, Score {score:.0f}, Video {cut:.1f}–{end:.1f} s behalten")
             self.send_response(200)
             self.send_header("Content-Type", "video/mp4")
             self.send_header("Content-Length", str(out.stat().st_size))
@@ -162,8 +180,8 @@ def main(argv):
     elif len(argv) in (2, 3):
         video, master = argv[:2]
         out = argv[2] if len(argv) == 3 else str(Path(video).with_name(Path(video).stem + "_reel.mp4"))
-        offset, score = sync(video, master, out)
-        print(f"{out}: Versatz {offset:.3f} s, Score {score:.0f}")
+        offset, score, cut, end = sync(video, master, out)
+        print(f"{out}: Versatz {offset:.3f} s, Score {score:.0f}, Video {cut:.1f}–{end:.1f} s behalten")
     else:
         sys.exit(__doc__)
 

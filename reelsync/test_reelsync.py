@@ -42,7 +42,7 @@ def phone_video(name, cam):
     """Portrait clip the way phones store it: landscape frames plus a rotation flag."""
     flat = tmp / "flat.mp4"
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=30",
-                    "-i", str(wav("cam.wav", cam)), "-shortest", "-c:a", "aac", str(flat)], check=True)
+                    "-i", str(wav("cam.wav", cam)), "-shortest", "-g", "30", "-c:a", "aac", str(flat)], check=True)
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-display_rotation", "90", "-i", str(flat),
                     "-c", "copy", str(tmp / name)], check=True)
     return tmp / name
@@ -56,29 +56,52 @@ def rotation(path):
     return [s["side_data_list"][0]["rotation"] for s in probe(path)["streams"] if s["codec_type"] == "video"]
 
 
+def frames(path, *limit):
+    """One hash per displayed frame."""
+    out = reelsync.run("ffmpeg", "-v", "error", "-noautorotate", "-i", str(path), "-map", "0:v", *limit, "-f", "framemd5", "-")
+    return [line.split(",")[-1] for line in out.decode().splitlines() if not line.startswith("#")]
+
+
 take = music(20)
 master = wav("master.wav", take)
 video = phone_video("cam.mov", room(take[int(3.21 * SR):int(11.21 * SR)]))
 assert rotation(video) == [90] or rotation(video) == [-90], rotation(video)
 
-# master starts before the video
+# master starts before the video and plays past its end: nothing to trim
 out = tmp / "out.mp4"
-offset, score = reelsync.sync(video, master, out)
-print(f"offset {offset:.4f} score {score:.0f}")
+offset, score, cut, end = reelsync.sync(video, master, out)
+print(f"offset {offset:.4f} score {score:.0f} keep {cut:.2f}-{end:.2f}")
 assert abs(offset - 3.21) < 0.005, offset
+assert (cut, end) == (0, 8)
 assert rotation(out) == rotation(video), "portrait rotation lost"
 assert abs(float(probe(out)["format"]["duration"]) - 8) < 0.1
 again, _ = reelsync.find_offset(reelsync.load(out), reelsync.load(master))
 assert abs(again - 3.21) < 0.005, f"muxed audio is off: {again}"
 
-# master starts after the video (camera was rolling first)
+# master starts after the video (camera was rolling first): video starts PRE before the master does
 late = wav("late.wav", take[int(4.71 * SR):])
-offset, score = reelsync.sync(video, late, out)
-print(f"offset {offset:.4f} score {score:.0f}")
+offset, score, cut, end = reelsync.sync(video, late, out)
+print(f"offset {offset:.4f} score {score:.0f} keep {cut:.2f}-{end:.2f}")
 assert abs(offset + 1.5) < 0.005, offset
+assert abs(cut - 1.3) < 0.005 and end == 8
 again, _ = reelsync.find_offset(reelsync.load(out), reelsync.load(late))
-assert abs(again + 1.5) < 0.005, f"muxed audio is off: {again}"
-assert np.abs(reelsync.load(out)[:reelsync.SR]).max() < 1e-3, "expected silence before the master starts"
+assert abs(again + reelsync.PRE) < 0.005, f"muxed audio is off: {again}"
+assert np.abs(reelsync.load(out)[:int(0.15 * reelsync.SR)]).max() < 1e-3, "expected silence before the master starts"
+
+# the usual take: camera rolls, Ableton records, then play ... stop, tail, camera off
+hiss = 1e-4 * rng.standard_normal(20 * SR)  # hardware noise floor, about -65 dB below the music
+session = hiss.copy()
+session[4 * SR:14 * SR] += music(10)
+long_video = phone_video("long.mov", room(session[1 * SR:19 * SR]))  # video time = master time - 1 s
+offset, score, cut, end = reelsync.sync(long_video, wav("session.wav", session), out)
+print(f"offset {offset:.4f} score {score:.0f} keep {cut:.2f}-{end:.2f}")
+assert abs(cut - (4 - reelsync.PRE - 1)) < 0.06 and abs(end - (14 + reelsync.POST - 1)) < 0.06, (cut, end)
+# stream copy ends on a packet boundary, so the picture may run a few frames past the audio
+assert -0.05 < float(probe(out)["format"]["duration"]) - (end - cut) < 0.25
+first = frames(long_video).index(frames(out, "-frames:v", "1")[0])
+assert abs(first / 30 - cut) < 1 / 30, f"video starts at source frame {first}, wanted {cut * 30:.1f}"
+again, _ = reelsync.find_offset(reelsync.load(out), reelsync.load(tmp / "session.wav"))
+assert abs(again - (offset + cut)) < 0.005, f"muxed audio is off: {again}"
 
 # a different take must be refused, not silently mis-synced
 other = wav("other.wav", music(20))

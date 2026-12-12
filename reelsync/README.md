@@ -1,7 +1,8 @@
 # reelsync
 
 Setzt den Ton aus Ableton automatisch unter ein Handyvideo: findet den Versatz über den Kameraton,
-tauscht die Tonspur aus und lässt das Bild unangetastet (Qualität und Hochformat bleiben wie aufgenommen).
+tauscht die Tonspur aus und schneidet das Video auf den Teil, in dem Musik läuft. Das Bild wird nicht neu
+kodiert (Qualität und Hochformat bleiben wie aufgenommen).
 
 ## Einrichten (Mac, einmalig)
 
@@ -35,6 +36,12 @@ Aufnahme, die schon länger fertig ist, dort einfach den passenden Export aus de
 .venv/bin/python reelsync.py video.mov master.wav
 ```
 
+## Automatischer Schnitt
+
+Das Video beginnt 0,2 s bevor im Export die Musik einsetzt und endet 0,5 s nachdem sie ausgeklungen ist.
+„Ausgeklungen“ heißt: 45 dB leiser als die lauteste Stelle. Die drei Werte stehen oben in `reelsync.py`
+(`PRE`, `POST`, `QUIET_DB`). Liegt das Grundrauschen des Exports über der Schwelle, wird nichts abgeschnitten.
+
 ## Ton mit Mastering-Chain aus Ableton
 
 Zwei Wege, beide liefern eine Datei in einem Ordner, den `serve` beobachten kann:
@@ -55,7 +62,8 @@ Erspart die Webseite und schickt das Originalvideo statt einer von Safari umgere
 
 - Der Kameraton muss die Musik hörbar enthalten (Lautsprecher, nicht nur Kopfhörer).
 - Kein Login: nur im eigenen WLAN laufen lassen.
-- Die Schwelle `MIN_SCORE` ist bisher nur an künstlichem Material geprüft.
+- Die Schwellen `MIN_SCORE` und `QUIET_DB` sind bisher nur an künstlichem Material geprüft.
+- Der bildgenaue Schnitt am Anfang setzt einen Player voraus, der Edit-Listen beachtet (Apple-Geräte tun das).
 
 ## Test
 
