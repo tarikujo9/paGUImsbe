@@ -21,7 +21,9 @@ from urllib.parse import parse_qs, urlsplit
 import numpy as np
 
 SR = 8000  # alignment resolution 1/8000 s, far below one video frame
-MIN_SCORE = 8  # shortcut: threshold comes from synthetic tests only, tune it once real takes exist
+# shortcut: synthetic tests gave 50+ for a match and 5-6 for a miss, but the first real take
+# (phone in the room, 2 min) only scored 16; lower this if the right file ever gets refused
+MIN_SCORE = 8
 QUIET_DB = -45  # "silence" = this far below the loudest moment of the master; shortcut: untuned, as MIN_SCORE
 PRE, POST = 0.2, 0.5  # seconds kept before the music starts and after it has died away
 PEAK_DB = -1  # highest true peak the finished file may have, so that a platform's re-encode does not clip
