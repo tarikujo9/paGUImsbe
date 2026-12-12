@@ -75,8 +75,13 @@ def true_peak(path):
     return float(found[-1])
 
 
+def aac_encoder():
+    """Apple's AAC encoder where ffmpeg has it (macOS) – the one iMovie uses – else ffmpeg's own."""
+    return "aac_at" if b" aac_at " in run("ffmpeg", "-v", "error", "-encoders") else "aac"
+
+
 def sync(video, master, out):
-    """Writes out; returns offset, score, cut and end (kept part in video time), peak and gain."""
+    """Writes out; returns offset, score, cut and end (kept part in video time), encoder, peak and gain."""
     cam, mas = load(video), load(master)
     if min(len(cam), len(mas)) < SR:
         raise RuntimeError("Video oder Audiodatei hat keinen (ausreichend langen) Ton")
@@ -98,13 +103,15 @@ def sync(video, master, out):
     # video is copied untouched, so quality and portrait rotation stay as recorded
     # shortcut: the cut is frame-exact only in players that honour mp4 edit lists (Apple's do);
     # if one shows extra frames and drifts at the start, snap cut to the previous keyframe instead
+    encoder = aac_encoder()
+
     def mux(gain):
         run("ffmpeg", "-v", "error", "-y", "-ss", f"{cut:.4f}", "-i", str(video), *audio_in,
             "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", *tag,
-            "-c:a", "aac", "-b:a", "320k", "-af", f"volume={gain:.2f}dB,{af}",
+            "-c:a", encoder, "-b:a", "320k", "-af", f"volume={gain:.2f}dB,{af}",
             "-t", f"{end - cut:.4f}", "-movflags", "+faststart", str(out))
 
-    # A loud master comes out of the AAC encoder with peaks above full scale. They play fine here
+    # A loud master can come out of an AAC encoder with peaks above full scale. They play fine here
     # but get cut off, audibly, when a platform decodes and re-encodes the file. So measure the
     # result and, if it is too hot, write it again 1 dB below the limit. Pure gain, no limiting.
     mux(0)
@@ -112,13 +119,13 @@ def sync(video, master, out):
     gain = PEAK_DB - 1 - peak if peak > PEAK_DB else 0.0
     if gain:
         mux(gain)
-    return {"offset": offset, "score": score, "cut": cut, "end": end, "peak": peak, "gain": gain}
+    return {"offset": offset, "score": score, "cut": cut, "end": end, "encoder": encoder, "peak": peak, "gain": gain}
 
 
 def report(name, r):
     return (f"{name}: Versatz {r['offset']:.3f} s, Score {r['score']:.0f}, "
             f"Video {r['cut']:.1f}–{r['end']:.1f} s behalten, "
-            f"Tonspitze {r['peak']:+.1f} dBFS, Pegel {r['gain']:+.1f} dB")
+            f"Ton {r['encoder']}, Spitze {r['peak']:+.1f} dBFS, Pegel {r['gain']:+.1f} dB")
 
 
 def audio_files(folder):

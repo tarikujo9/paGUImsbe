@@ -49,7 +49,8 @@ Das Video beginnt 0,2 s bevor im Export die Musik einsetzt und endet 0,5 s nachd
 
 ## Pegel
 
-Ein sehr laut gemasterter Export bekommt beim Umrechnen in AAC Spitzen über der Vollaussteuerung. Die werden
+Der Ton wird auf dem Mac mit Apples AAC-Encoder geschrieben (`aac_at`, derselbe wie in iMovie), sonst mit dem
+von ffmpeg. Ein sehr laut gemasterter Export kann beim Umrechnen in AAC Spitzen über der Vollaussteuerung bekommen. Die werden
 hart abgeschnitten, wenn eine Plattform die Datei erneut umrechnet, und das kann knistern. Deshalb misst
 reelsync die fertige Tonspur und dreht sie nur dann leiser, wenn ihre Spitze über −1 dBFS liegt (`PEAK_DB`
 in `reelsync.py`); am Klang ändert sich sonst nichts. Im Terminal stehen die gemessene Spitze und die Absenkung.
