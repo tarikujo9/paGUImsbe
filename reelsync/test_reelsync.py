@@ -112,6 +112,13 @@ assert gain < 0 and reelsync.true_peak(out) <= reelsync.PEAK_DB, (gain, reelsync
 offset, cut, end, gain = sync(video, wav("quiet.wav", 0.02 * take), out)
 assert gain == 0 and reelsync.true_peak(out) < -15
 
+# a 192 kHz export still gives ordinary 48 kHz video sound
+subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(tmp / "quiet.wav"), "-ar", "192000", str(tmp / "hi.wav")], check=True)
+sync(video, tmp / "hi.wav", out)
+assert [s["sample_rate"] for s in probe(out)["streams"] if s["codec_type"] == "audio"] == ["48000"]
+again, _ = reelsync.find_offset(reelsync.load(out), reelsync.load(master))
+assert abs(again - 3.21) < 0.005, f"muxed audio is off: {again}"
+
 # when Apple's encoder is offered but refuses the file, ffmpeg's own steps in
 real_encoder, reelsync.aac_encoder = reelsync.aac_encoder, lambda: "no_such_encoder"
 assert reelsync.sync(video, tmp / "quiet.wav", out)["encoder"] == "aac"

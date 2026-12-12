@@ -106,11 +106,11 @@ def sync(video, master, out):
     encoder = aac_encoder()
 
     def mux(gain):
-        # 48 kHz as iMovie writes it; Apple's encoder refused a real export at its own rate ('fmt?')
-        rate = ["-ar", "48000"] if encoder == "aac_at" else []
+        # Always 48 kHz, the rate video uses and iMovie writes. A 192 kHz export otherwise ends up as
+        # 96 kHz AAC (ffmpeg's encoder) or is refused (Apple's), and a 96 kHz upload crackled on Instagram.
         run("ffmpeg", "-v", "error", "-y", "-ss", f"{cut:.4f}", "-i", str(video), *audio_in,
             "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", *tag,
-            "-c:a", encoder, *rate, "-b:a", "320k", "-af", f"volume={gain:.2f}dB,{af}",
+            "-c:a", encoder, "-ar", "48000", "-b:a", "320k", "-af", f"volume={gain:.2f}dB,{af}",
             "-t", f"{end - cut:.4f}", "-movflags", "+faststart", str(out))
 
     # A loud master can come out of an AAC encoder with peaks above full scale. They play fine here
