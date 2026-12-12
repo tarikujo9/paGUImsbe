@@ -106,15 +106,24 @@ def sync(video, master, out):
     encoder = aac_encoder()
 
     def mux(gain):
+        # 48 kHz as iMovie writes it; Apple's encoder refused a real export at its own rate ('fmt?')
+        rate = ["-ar", "48000"] if encoder == "aac_at" else []
         run("ffmpeg", "-v", "error", "-y", "-ss", f"{cut:.4f}", "-i", str(video), *audio_in,
             "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", *tag,
-            "-c:a", encoder, "-b:a", "320k", "-af", f"volume={gain:.2f}dB,{af}",
+            "-c:a", encoder, *rate, "-b:a", "320k", "-af", f"volume={gain:.2f}dB,{af}",
             "-t", f"{end - cut:.4f}", "-movflags", "+faststart", str(out))
 
     # A loud master can come out of an AAC encoder with peaks above full scale. They play fine here
     # but get cut off, audibly, when a platform decodes and re-encodes the file. So measure the
     # result and, if it is too hot, write it again 1 dB below the limit. Pure gain, no limiting.
-    mux(0)
+    try:
+        mux(0)
+    except RuntimeError as e:
+        if encoder == "aac":
+            raise
+        print(f"{encoder} ging nicht, nehme aac: {str(e).splitlines()[0]}")
+        encoder = "aac"  # ffmpeg's own encoder takes any format
+        mux(0)
     peak = true_peak(out)
     gain = PEAK_DB - 1 - peak if peak > PEAK_DB else 0.0
     if gain:

@@ -112,6 +112,12 @@ assert gain < 0 and reelsync.true_peak(out) <= reelsync.PEAK_DB, (gain, reelsync
 offset, cut, end, gain = sync(video, wav("quiet.wav", 0.02 * take), out)
 assert gain == 0 and reelsync.true_peak(out) < -15
 
+# when Apple's encoder is offered but refuses the file, ffmpeg's own steps in
+real_encoder, reelsync.aac_encoder = reelsync.aac_encoder, lambda: "no_such_encoder"
+assert reelsync.sync(video, tmp / "quiet.wav", out)["encoder"] == "aac"
+assert reelsync.true_peak(out) < -15
+reelsync.aac_encoder = real_encoder
+
 # a different take must be refused, not silently mis-synced
 other = wav("other.wav", music(20))
 try:
