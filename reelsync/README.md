@@ -9,9 +9,11 @@ Im Ordner `reelsync`:
 
 ```
 brew install ffmpeg
-python3 -m venv .venv
+/usr/bin/python3 -m venv .venv
 .venv/bin/pip install numpy
 ```
+
+Apples eigenes Python (`/usr/bin/python3`) ist Absicht: Mit dem Homebrew-Python 3.15 ist `pip` hier abgestürzt.
 
 ## Benutzen
 
