@@ -18,11 +18,16 @@ Apples eigenes Python (`/usr/bin/python3`) ist Absicht: Mit dem Homebrew-Python 
 
 ## Benutzen
 
-**Handy-Modus** – am Mac starten und laufen lassen:
+**Handy-Modus** – am Mac starten und laufen lassen: Doppelklick auf `reelsync.command` im Finder.
+Beim ersten Mal fragt es nach dem Ordner mit den Exporten und merkt ihn sich in `ordner.txt`
+(zum Ändern die Datei löschen). Von Hand geht es so:
 
 ```
 .venv/bin/python reelsync.py serve ORDNER_MIT_ABLETON_AUDIO
 ```
+
+Die Adresse bleibt immer gleich: am Handy einmal öffnen und als Lesezeichen oder auf dem
+Home-Bildschirm ablegen.
 
 Dann am Handy (gleiches WLAN, beliebiger Browser) die angezeigte Adresse öffnen, Video auswählen,
 „Synchronisieren“ antippen, fertiges Video speichern.
