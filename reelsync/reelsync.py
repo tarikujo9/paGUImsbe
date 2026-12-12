@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""reelsync – ersetzt den Ton eines Handyvideos durch die passende Ableton-Aufnahme.
+
+  python3 reelsync.py VIDEO AUDIO [OUT.mp4]   einmalig am Rechner
+  python3 reelsync.py serve AUDIO_ORDNER      Handy-Modus: Video hochladen, fertiges Video kommt zurück
+"""
+import json
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import numpy as np
+
+SR = 8000  # alignment resolution 1/8000 s, far below one video frame
+MIN_SCORE = 8  # shortcut: threshold comes from synthetic tests only, tune it once real takes exist
+PORT = 8765
+AUDIO_EXT = {".wav", ".aif", ".aiff", ".flac", ".mp3", ".m4a"}
+
+
+def run(*cmd):
+    p = subprocess.run(cmd, capture_output=True)
+    if p.returncode:
+        raise RuntimeError(p.stderr.decode(errors="replace").strip() or f"{cmd[0]} fehlgeschlagen")
+    return p.stdout
+
+
+def load(path):
+    """Audio of any media file as mono float32 at SR, starting at container time 0."""
+    raw = run("ffmpeg", "-v", "error", "-i", str(path), "-vn", "-ac", "1", "-ar", str(SR),
+              "-af", "aresample=async=1:first_pts=0", "-f", "f32le", "-")
+    return np.frombuffer(raw, np.float32)
+
+
+def find_offset(cam, master):
+    """(seconds into master where the video starts, score). Negative: master starts after the video."""
+    # diff = cheap high-pass: bass alone gives a broad peak that can land a cycle off
+    cam, master = np.diff(cam), np.diff(master)
+    n = 1 << (len(cam) + len(master)).bit_length()
+    corr = np.fft.irfft(np.fft.rfft(master, n) * np.conj(np.fft.rfft(cam, n)), n)
+    valid = np.r_[corr[:len(master)], corr[n - len(cam) + 1:]]  # the rest is zero padding
+    lag = int(np.argmax(corr))
+    score = (corr[lag] - valid.mean()) / valid.std()
+    if lag >= len(master):
+        lag -= n
+    return lag / SR, score
+
+
+def sync(video, master, out):
+    cam, mas = load(video), load(master)
+    if min(len(cam), len(mas)) < SR:
+        raise RuntimeError("Video oder Audiodatei hat keinen (ausreichend langen) Ton")
+    offset, score = find_offset(cam, mas)
+    if score < MIN_SCORE:
+        raise RuntimeError(f"{Path(master).name} passt nicht zum Video (Score {score:.1f}, nötig {MIN_SCORE})")
+    info = json.loads(run("ffprobe", "-v", "error", "-select_streams", "v:0",
+                          "-show_entries", "stream=codec_name:format=duration", "-of", "json", str(video)))
+    if offset >= 0:
+        audio_in, af = ["-ss", f"{offset:.4f}", "-i", str(master)], "apad"
+    else:
+        audio_in, af = ["-i", str(master)], f"adelay={round(-offset * 1000)}:all=1,apad"
+    # iPhone/QuickTime only play HEVC in mp4 with the hvc1 tag
+    tag = ["-tag:v", "hvc1"] if info["streams"][0]["codec_name"] == "hevc" else []
+    # video is copied untouched, so quality and portrait rotation stay as recorded
+    run("ffmpeg", "-v", "error", "-y", "-i", str(video), *audio_in, "-map", "0:v:0", "-map", "1:a:0",
+        "-c:v", "copy", *tag, "-c:a", "aac", "-b:a", "320k", "-af", af,
+        "-t", info["format"]["duration"], "-movflags", "+faststart", str(out))
+    return offset, score
+
+
+def newest_audio(folder):
+    files = [p for p in Path(folder).rglob("*") if p.suffix.lower() in AUDIO_EXT]
+    if not files:
+        raise RuntimeError(f"Keine Audiodatei in {folder}")
+    return max(files, key=lambda p: p.stat().st_mtime)
+
+
+PAGE = """<!doctype html><html lang=de><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1"><title>reelsync</title>
+<body style="font:1.2rem system-ui;margin:2rem">
+<h1>reelsync</h1>
+<p><label for=f>Video auswählen:</label></p>
+<input type=file accept="video/*" id=f>
+<p id=s role=status></p>
+<a id=a hidden download="reel.mp4">Fertiges Video speichern</a>
+<script>
+f.onchange = async () => {
+  a.hidden = true; s.textContent = "Lade hoch und synchronisiere …";
+  try {
+    const r = await fetch("/", {method: "POST", body: f.files[0]});
+    if (!r.ok) throw new Error(await r.text());
+    a.href = URL.createObjectURL(await r.blob()); a.hidden = false; s.textContent = "Fertig.";
+  } catch (e) { s.textContent = "Fehler: " + e.message; }
+};
+</script>"""
+
+
+# shortcut: no login, anyone in the same Wi-Fi can use it – add a token before running it on shared networks
+class Handler(BaseHTTPRequestHandler):
+    def reply(self, code, ctype, body):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self.reply(200, "text/html; charset=utf-8", PAGE.encode())
+
+    def do_POST(self):  # body = the raw video file
+        with tempfile.TemporaryDirectory() as tmp:
+            video, out = Path(tmp, "in"), Path(tmp, "out.mp4")
+            try:
+                left = int(self.headers["Content-Length"])
+                with open(video, "wb") as f:
+                    while left:
+                        chunk = self.rfile.read(min(left, 1 << 20))
+                        if not chunk:
+                            raise RuntimeError("Upload abgebrochen")
+                        f.write(chunk)
+                        left -= len(chunk)
+                master = newest_audio(self.server.audio_dir)
+                offset, score = sync(video, master, out)
+            except Exception as e:
+                print("Fehler:", e)
+                return self.reply(422, "text/plain; charset=utf-8", str(e).encode())
+            print(f"{master.name}: Versatz {offset:.3f} s, Score {score:.0f}")
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Length", str(out.stat().st_size))
+            self.send_header("Content-Disposition", 'attachment; filename="reel.mp4"')
+            self.end_headers()
+            with open(out, "rb") as f:
+                shutil.copyfileobj(f, self.wfile)
+
+
+def main(argv):
+    if len(argv) == 2 and argv[0] == "serve":
+        server = ThreadingHTTPServer(("", PORT), Handler)
+        server.audio_dir = argv[1]
+        print(f"Am Handy öffnen: http://{socket.gethostname()}:{PORT}  (neuestes Audio aus {argv[1]})")
+        server.serve_forever()
+    elif len(argv) in (2, 3):
+        video, master = argv[:2]
+        out = argv[2] if len(argv) == 3 else str(Path(video).with_name(Path(video).stem + "_reel.mp4"))
+        offset, score = sync(video, master, out)
+        print(f"{out}: Versatz {offset:.3f} s, Score {score:.0f}")
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except RuntimeError as e:
+        sys.exit(f"Fehler: {e}")
